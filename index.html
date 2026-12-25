@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PGMate: every bed accounted for</title>
+<style>
+:root{--bg:#f3f6f5;--card:#fff;--ink:#14231f;--mute:#53645f;--line:#d3ddda;--ac:#0d6657;--on:#fff;--ok:#1d7a45;--warn:#8f5700;--bad:#b3261e;color-scheme:light}
+:root[data-theme=dark]{--bg:#101a18;--card:#182522;--ink:#e8f0ed;--mute:#a4b5af;--line:#30423d;--ac:#5cc4ad;--on:#08201a;--ok:#66c98e;--warn:#e3ac4f;--bad:#ff8a80;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Segoe UI",Roboto,system-ui,sans-serif;padding-bottom:140px}
+header,main{max-width:1000px;margin:auto;padding:12px 16px}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px}
+h1{font-size:1.3rem;margin:0}h2{font-size:1.15rem;margin:22px 0 8px}
+small,.mute{color:var(--mute)}
+button,select,input,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;min-height:46px;padding:8px 12px}
+button{cursor:pointer;font-weight:600}
+.pri{background:var(--ac);color:var(--on);border-color:var(--ac)}
+input,select,textarea{width:100%}
+label{display:block;margin-top:10px;font-size:.9rem}
+input[type=checkbox]{width:22px;min-height:22px;vertical-align:middle}
+:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+nav{position:fixed;bottom:0;left:0;right:0;display:grid;grid-template-columns:repeat(3,1fr);background:var(--card);border-top:1px solid var(--line)}
+nav button{border:0;border-radius:0}nav button[aria-current=page]{background:var(--ac);color:var(--on)}
+@media(min-width:720px){nav{position:static;grid-template-columns:repeat(6,1fr);max-width:968px;margin:auto;border:1px solid var(--line)}body{padding-bottom:30px}}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.stats div{background:var(--card);padding:12px}.stats b{display:block;font-size:1.4rem}
+.floor{display:flex;gap:8px;align-items:flex-start;margin-bottom:8px}.floor>b{width:28px;padding-top:4px}
+.map{display:flex;flex-wrap:wrap;gap:8px}
+.rm{display:flex;gap:3px;padding:3px;border:1px solid var(--line);border-radius:6px;background:var(--card)}
+.sq{width:24px;min-height:34px;padding:0;border-radius:4px;font-size:.8rem}
+.Paid{color:var(--ok);border-color:var(--ok)}.Pending,.Partial{color:var(--warn);border-color:var(--warn)}.Overdue{color:var(--bad);border:2px solid var(--bad)}.Vacant{border:2px dashed var(--mute);color:var(--mute)}
+.rooms{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.box,.row{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+.box button{display:block;width:100%;text-align:left;margin-top:8px}
+.row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;margin-bottom:8px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.demo{background:var(--card);border:1px dashed var(--warn);padding:6px 10px;border-radius:6px;font-size:.85rem}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--line);padding:8px;text-align:right;white-space:nowrap}
+progress{width:100%;accent-color:var(--ac)}
+dialog{width:min(520px,94vw);max-height:90vh;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:16px}
+dialog::backdrop{background:#0009}
+</style>
+</head>
+<body>
+<header><div><h1>PGMate</h1><small>Every bed accounted for. Every payment tracked.</small></div><button id="theme">Dark / light</button></header>
+<nav id="nav"></nav>
+<main id="main"></main>
+<dialog id="dlg"></dialog>
+<script>
+'use strict';
+const KEY='pgmate.v1',$=s=>document.querySelector(s);
+const today=()=>new Date().toLocaleDateString('en-CA'),nowM=()=>today().slice(0,7);
+const shift=(m,n)=>{const [y,x]=m.split('-').map(Number);return new Date(y,x-1+n,1).toLocaleDateString('en-CA').slice(0,7)};
+const mName=m=>new Date(m+'-02').toLocaleDateString('en-IN',{month:'short',year:'numeric'});
+const inr=n=>'₹'+Math.round(n).toLocaleString('en-IN');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const sum=(a,f)=>a.reduce((t,x)=>t+f(x),0);
+
+// 5 floors, 6 rooms each: two 4-sharing, two 3-sharing, two 2-sharing
+const ROOMS=[];for(let f=1;f<=5;f++)[4,4,3,3,2,2].forEach((n,i)=>ROOMS.push({no:f*100+i+1,f,n,beds:[...'ABCD'.slice(0,n)]}));
+const BEDS=ROOMS.flatMap(r=>r.beds.map(b=>({room:r.no,bed:b,n:r.n,f:r.f})));
+
+function demo(){
+ const s={rates:{4:7000,3:8500,2:10500},res:[],bills:{},pays:[],exp:[],theme:'light',demo:true};
+ const F='Aarav Vivaan Aditya Arjun Sai Rohan Kiran Nikhil Rahul Varun Ishaan Tarun'.split(' ');
+ const L='Demo Sample Test Trial Mock Example'.split(' ');
+ const cur=nowM(),prev=shift(cur,-1);
+ BEDS.forEach((b,i)=>{if(i%5===4)return;const k=s.res.length;
+  s.res.push({id:'d'+k,name:F[k%12]+' '+L[Math.floor(k/12)],phone:String(9000000000+k),demo:true,room:b.room,bed:b.bed,rent:s.rates[b.n],join:shift(cur,-3)+'-01',dueDay:k%8===2?28:5,deposit:10000,active:true,out:'',log:[]})});
+ for(const m of [prev,cur])s.res.forEach((r,k)=>{
+  s.bills[m+'|'+r.id]={m,rid:r.id,rent:r.rent,due:m+'-'+String(r.dueDay).padStart(2,'0')};
+  let amt=r.rent;
+  if(m===cur){if(k%8===1||(r.room===103&&r.bed==='A'))amt=0;else if(k%8===0||k%8===2)amt=5000}
+  if(amt)s.pays.push({id:uid(),rid:r.id,m,amt,date:m===cur?today():m+'-05',method:['UPI','Cash','Bank Transfer'][k%3],ref:''})});
+ const E=[['Building rent',250000],['Staff',60000],['Electricity',35000],['Water',8000],['Wi-Fi',7000],['Maintenance and other',15000],['Food',150000]];
+ for(const m of [prev,cur])E.forEach(([type,amt])=>s.exp.push({id:uid(),m,type,amt,how:'none',shares:{},add:false}));
+ return s}
+
+let S,view='home',floor=1,month=nowM(),filter='All';
+let raw=null;try{raw=localStorage.getItem(KEY);S=raw&&JSON.parse(raw)}catch(e){if(raw)try{localStorage.setItem(KEY+'.damaged',raw)}catch(_){}}
+if(!S||!S.res)S=demo();
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){alert('Could not save. Download a backup from Reports before closing.')}}
+
+const R=id=>S.res.find(r=>r.id===id);
+const occ=(room,bed)=>S.res.find(r=>r.active&&r.room===room&&r.bed===bed);
+const active=()=>S.res.filter(r=>r.active);
+function bill(r,m){const k=m+'|'+r.id;if(!S.bills[k])S.bills[k]={m,rid:r.id,rent:r.rent,due:m+'-'+String(r.dueDay).padStart(2,'0')}}
+function ensure(){const m=nowM();active().forEach(r=>{if(r.join.slice(0,7)<=m)bill(r,m)})}
+function calc(rid,m){const b=S.bills[m+'|'+rid];if(!b)return null;
+ const extra=sum(S.exp.filter(e=>e.m===m&&e.add),e=>e.shares[rid]||0),total=b.rent+extra;
+ const paid=sum(S.pays.filter(p=>p.rid===rid&&p.m===m),p=>p.amt),bal=Math.max(0,total-paid);
+ const st=!bal?'Paid':today()>b.due?'Overdue':paid?'Partial':'Pending';
+ return{b,extra,total,paid,bal,excess:Math.max(0,paid-total),st}}
+const rows=m=>Object.values(S.bills).filter(b=>b.m===m&&R(b.rid)).map(b=>({r:R(b.rid),...calc(b.rid,m)})).sort((a,b)=>a.r.room-b.r.room||a.r.bed.localeCompare(b.r.bed));
+function totals(m){const x=rows(m),expense=sum(S.exp.filter(e=>e.m===m),e=>e.amt),got=sum(x,i=>Math.min(i.paid,i.total));
+ return{n:x.length,expected:sum(x,i=>i.total),got,pend:sum(x,i=>i.bal),excess:sum(x,i=>i.excess),expense}}
+const stat=a=>'<div class="stats">'+a.map(([k,v])=>`<div><small>${k}</small><b>${v}</b></div>`).join('')+'</div>';
+const btn=(act,text,arg='',cls='')=>`<button type="button" class="${cls}" data-a="${act}" data-x="${arg}">${text}</button>`;
+const status=b=>{const r=occ(b.room,b.bed);return r?(calc(r.id,nowM())?.st||'Paid'):'Vacant'};
+const monthPick=()=>`<label>Month<select data-ch="month">${[...new Set([nowM(),...Object.values(S.bills).map(b=>b.m),...S.exp.map(e=>e.m)])].sort().reverse().map(m=>`<option value="${m}" ${m===month?'selected':''}>${mName(m)}</option>`).join('')}</select></label>`;
+
+const V={
+home(){const n=active().length,t=totals(nowM());
+ return `<h2>90 beds. 30 rooms. One clear view.</h2>`+
+ [5,4,3,2,1].map(f=>`<div class="floor"><b>F${f}</b><div class="map">${ROOMS.filter(r=>r.f===f).map(r=>`<div class="rm" title="Room ${r.no}">${r.beds.map(b=>{const s=status({room:r.no,bed:b});return btn('bed',{Paid:'✓',Partial:'½',Pending:'…',Overdue:'!',Vacant:'+'}[s],r.no+b,'sq '+s).replace('<button',`<button aria-label="Room ${r.no} bed ${b}, ${s}"`)}).join('')}</div>`).join('')}</div></div>`).join('')+
+ `<p><small>Tap a bed. ✓ paid, ½ part paid, … pending, ! overdue, + vacant</small></p>`+
+ stat([['Total rooms',30],['Total beds',90],['Occupied',n],['Vacant',90-n],['Occupancy',Math.round(n/.9)+'%'],['Expected this month',inr(t.expected)],['Collected',inr(t.got)],['Pending',inr(t.pend)],['Expenses',inr(t.expense)]])+
+ `<p><small>Illustrative estimate: 72 beds × ₹8,500 = ₹6,12,000. Expected and collected above come from the records in this app. Sample room rates are assumptions.</small></p>`+
+ `<h2>Vacancies</h2><ul>${[1,2,3,4,5].map(f=>`<li>Floor ${f}: ${BEDS.filter(b=>b.f===f&&!occ(b.room,b.bed)).length} vacant</li>`).join('')}${[4,3,2].map(k=>`<li>${k}-sharing: ${BEDS.filter(b=>b.n===k&&!occ(b.room,b.bed)).length} available</li>`).join('')}</ul>`},
+beds(){return `<div class="acts">${[1,2,3,4,5].map(f=>btn('floor','Floor '+f,f,f===floor?'pri':'')).join('')}</div><div class="rooms">${ROOMS.filter(r=>r.f===floor).map(r=>`<div class="box"><b>Room ${r.no}</b> <small>${r.n}-sharing</small>${r.beds.map(b=>{const p=occ(r.no,b);return btn('bed',`Bed ${b}: ${p?esc(p.name)+' · '+status({room:r.no,bed:b}):'Vacant, add resident'}`,r.no+b,status({room:r.no,bed:b}))}).join('')}</div>`).join('')}</div>`},
+people(){return `<h2>Residents</h2><div class="acts">${btn('add','Add resident','','pri')}</div>`+[...S.res].sort((a,b)=>b.active-a.active||a.room-b.room).map(r=>`<div class="row"><span><b>${esc(r.name)}</b><br><small>${r.room}-${r.bed} · ${inr(r.rent)} · ${r.active?'Active':'Vacated '+r.out}</small></span>${btn('view','Open',r.id)}</div>`).join('')},
+rent(){const all=rows(month),x=all.filter(i=>filter==='All'||(filter==='Unpaid'?i.bal>0:i.st===filter));
+ return `<h2>Rent tracker</h2>${monthPick()}<div class="acts">${['All','Unpaid','Overdue','Partial','Paid'].map(f=>btn('filter',f,f,f===filter?'pri':'')).join('')}</div>`+(x.map(i=>`<div class="row"><span><b>${esc(i.r.name)}</b> <span class="${i.st}">● ${i.st==='Partial'?'Partially Paid':i.st}</span><br><small>Room ${i.r.room} bed ${i.r.bed} · due ${i.b.due}</small><br>Rent ${inr(i.b.rent)}${i.extra?' + shared '+inr(i.extra):''} · paid ${inr(i.paid)} · <b>balance ${inr(i.bal)}</b>${i.excess?' · excess '+inr(i.excess):''}</span><span class="acts">${btn('pay','Record payment',i.r.id,'pri')}${btn('hist','History',i.r.id)}${i.bal?btn('remind','Remind',i.r.id):''}</span></div>`).join('')||'<p>No rent records match.</p>')},
+exp(){const list=S.exp.filter(e=>e.m===month);
+ return `<h2>Expenses</h2>${monthPick()}<div class="acts">${btn('expense','Add expense','','pri')}</div>`+(list.map(e=>{const v=Object.values(e.shares),n=v.length;return `<div class="row"><span><b>${esc(e.type)}</b> ${inr(e.amt)}<br><small>${n?`${e.how==='bed'?`${inr(e.amt)} ÷ ${n} occupied beds = about ${inr(e.amt/n)} each`:e.how==='room'?`${inr(e.amt)} split equally by occupied room, then among its residents`:`Manual split: ${inr(sum(v,a=>a))} across ${n} residents`}. ${e.add?'Added to rent':'Not added to rent'}`:'Paid by owner, not allocated'}</small></span><span class="acts">${n?btn('toggle',e.add?'Remove from rent':'Add to rent',e.id):''}${btn('delexp','Delete',e.id)}</span></div>`}).join('')||'<p>No expenses for this month. Add one.</p>')},
+rep(){const t=totals(month),ms=[shift(month,-1),month],n=active().length;
+ return `<h2>Monthly report</h2>${monthPick()}`+stat([['Occupied now',n],['Vacant now',90-n],['Occupancy now',Math.round(n/.9)+'%'],['Expected',inr(t.expected)],['Collected',inr(t.got)],['Pending',inr(t.pend)],['Expenses',inr(t.expense)],['Collected minus expenses',inr(t.got-t.expense)],['Excess received',inr(t.excess)]])+
+ `<p>Collection progress</p><progress max="${t.expected||1}" value="${t.got}"></progress><div class="scroll"><table><tr><th>Month</th><th>Billed</th><th>Expected</th><th>Collected</th><th>Pending</th><th>Expenses</th></tr>${ms.map(m=>{const a=totals(m);return `<tr><td>${mName(m)}</td><td>${a.n}</td><td>${inr(a.expected)}</td><td>${inr(a.got)}</td><td>${inr(a.pend)}</td><td>${inr(a.expense)}</td></tr>`}).join('')}</table></div>
+ <div class="acts">${btn('csv','Export rent CSV')}${btn('backup','Download backup')}${btn('restore','Restore backup')}${btn('reset','Reset demo data')}${btn('empty','Start with empty records')}</div><p><small>Data is stored only in this browser on this device. It does not sync. Download a backup regularly.</small></p>`}
+};
+function render(){ensure();document.documentElement.dataset.theme=S.theme;
+ $('#nav').innerHTML=[['home','Home'],['beds','Beds'],['people','Residents'],['rent','Rent'],['exp','Expenses'],['rep','Reports']].map(([k,t])=>btn('go',t,k).replace('<button',`<button ${k===view?'aria-current="page"':''}`)).join('');
+ $('#main').innerHTML=(S.demo?'<div class="demo">DEMO DATA: fictional residents, not real PG records</div>':'')+V[view]()}
+function commit(){save();render()}
+
+function modal(html,onSave){const d=$('#dlg');d.innerHTML=`<form method="dialog">${html}<p id="err" role="alert" class="Overdue" hidden></p><div class="acts">${onSave?'<button class="pri" value="ok">Save</button>':''}<button type="button" data-a="close">Close</button></div></form>`;
+ d.querySelector('form').onsubmit=e=>{e.preventDefault();if(!onSave)return;const msg=onSave(Object.fromEntries(new FormData(e.target)));
+  if(msg){const p=$('#err');p.textContent=msg;p.hidden=false}else if(msg!==false){d.close();commit()}};
+ if(!d.open)d.showModal()}
+const field=(l,n,v='',type='text',more='')=>`<label>${l}<input name="${n}" type="${type}" value="${esc(v)}" ${more}></label>`;
+const select=(l,n,o,v)=>`<label>${l}<select name="${n}">${o.map(([k,t])=>`<option value="${k}" ${k===v?'selected':''}>${t}</option>`).join('')}</select></label>`;
+
+function residentForm(id,key){const r=id?R(id):null,mine=r&&r.active?r.room+r.bed:'';
+ const free=BEDS.filter(b=>!occ(b.room,b.bed)||b.room+b.bed===mine).map(b=>[b.room+b.bed,`${b.room}-${b.bed} (${b.n}-sharing, sample ${inr(S.rates[b.n])})`]);
+ if(!free.length)return alert('All 90 beds are occupied.');
+ const sel=key||mine||free[0][0],n=ROOMS.find(x=>x.no===parseInt(sel)).n;
+ modal(`<h2>${r?'Edit resident':'Add resident'}</h2>${field('Name','name',r?.name,'text','required')}${field('10-digit mobile number','phone',r?.phone,'tel','required inputmode="numeric"')}${select('Room and bed (vacant only)','key',free,sel)}${field('Monthly rent (₹)','rent',r?r.rent:S.rates[n],'number','min="1" step="1" required')}${field('Joining date','join',r?.join||today(),'date','required')}${field('Rent due day (1–28)','dueDay',r?.dueDay||5,'number','min="1" max="28" required')}${field('Security deposit (optional)','deposit',r?.deposit||0,'number','min="0"')}`,f=>{
+  const name=f.name.trim(),phone=f.phone.replace(/\D/g,'').replace(/^91(?=\d{10}$)/,''),room=parseInt(f.key),bed=f.key.slice(-1),o=occ(room,bed);
+  if(!name)return 'Enter a name.';if(!/^[6-9]\d{9}$/.test(phone))return 'Enter a valid 10-digit Indian mobile number.';
+  if(o&&o.id!==id)return 'That bed is already occupied.';
+  const p=r||{id:uid(),active:true,out:'',log:[]},old=p.room?p.room+'-'+p.bed:'';
+  if(!r)p.log.push(`${f.join}: moved in to ${room}-${bed}`);else if(r.active&&old!==room+'-'+bed)p.log.push(`${today()}: moved ${old} to ${room}-${bed}`);
+  if(r&&phone!==r.phone)p.demo=false;
+  Object.assign(p,{name,phone,join:f.join,rent:+f.rent,dueDay:+f.dueDay,deposit:+f.deposit||0});
+  if(p.active)Object.assign(p,{room,bed});
+  if(!r)S.res.push(p);
+  const b=S.bills[nowM()+'|'+p.id];if(b){b.rent=p.rent;b.due=nowM()+'-'+String(p.dueDay).padStart(2,'0')}})}
+
+function payForm(rid,pid){const p=S.pays.find(x=>x.id===pid),m=p?p.m:month,r=R(rid),c=calc(rid,m);
+ if(!c)return alert('No rent record for this month.');
+ modal(`<h2>${p?'Edit':'Record'} payment</h2><p>${esc(r.name)}, ${mName(m)}. Balance ${inr(c.bal)}</p>${field('Amount received (₹)','amt',p?.amt||'','number','min="1" step="1" required')}${field('Payment date','date',p?.date||today(),'date','required')}${select('Method','method',['UPI','Cash','Bank Transfer'].map(x=>[x,x]),p?.method)}${field('Transaction reference (optional)','ref',p?.ref)}`,f=>{
+  const amt=+f.amt,ref=f.ref.trim();if(!(amt>0))return 'Enter an amount above zero.';
+  const others=S.pays.filter(x=>x.id!==pid);
+  if(ref&&others.some(x=>x.ref.toLowerCase()===ref.toLowerCase()))return 'This reference is already recorded. The payment was not counted again.';
+  if(others.some(x=>x.rid===rid&&x.m===m&&x.amt===amt&&x.date===f.date&&x.method===f.method&&x.ref===ref)&&!confirm('An identical payment exists. Is this really a second payment?'))return false;
+  const extra=amt-(c.total-c.paid+(p?p.amt:0));if(extra>0&&!confirm(`This is ${inr(extra)} more than the balance. Record the extra as excess?`))return false;
+  if(p)Object.assign(p,{amt,date:f.date,method:f.method,ref});else S.pays.push({id:uid(),rid,m,amt,date:f.date,method:f.method,ref})})}
+
+const payList=rid=>S.pays.filter(p=>p.rid===rid).sort((a,b)=>b.date.localeCompare(a.date)).map(p=>`<div class="row"><span>${inr(p.amt)} · ${p.method}<br><small>${p.date} for ${mName(p.m)} ${esc(p.ref)}</small></span><span class="acts">${btn('editpay','Edit',p.id)}${btn('delpay','Delete',p.id)}</span></div>`).join('')||'<p>No payments yet.</p>';
+
+function profile(id){const r=R(id);modal(`<h2>${esc(r.name)}</h2><p>${r.active?`Room ${r.room} bed ${r.bed}`:'Vacated on '+r.out} · ${ROOMS.find(x=>x.no===r.room).n}-sharing<br>${esc(r.phone)}<br>Rent ${inr(r.rent)}, due day ${r.dueDay}<br>Joined ${r.join}, deposit ${inr(r.deposit)}</p><div class="acts">${btn('edit',r.active?'Edit or move':'Edit',id,'pri')}${r.active?btn('out','Mark as moved out',id):''}${btn('delres','Delete record',id)}</div><h2>History</h2><ul>${r.log.map(l=>`<li>${esc(l)}</li>`).join('')||'<li>No moves recorded.</li>'}</ul>${payList(id)}`)}
+
+function remind(id){const r=R(id),c=calc(id,month);
+ const text=`Hello ${r.name.split(' ')[0]},\n\nThis is a friendly reminder regarding your PG rent for ${mName(month)}.\n\nRoom: ${r.room}\nMonthly rent: ${inr(c.b.rent)}${c.extra?'\nShared charges: '+inr(c.extra):''}\nAmount received: ${inr(c.paid)}\nRemaining balance: ${inr(c.bal)}\n\nKindly complete the pending payment at your convenience.\n\nThank you.`;
+ modal(`<h2>WhatsApp reminder</h2><label>Edit before sending<textarea id="msg" rows="12">${esc(text)}</textarea></label><div class="acts">${btn('copy','Copy message')}${btn('wa','Open WhatsApp',id,'pri')}</div>`)}
+
+function expenseForm(){modal(`<h2>Add expense for ${mName(month)}</h2>${select('Type','type',['Electricity','Water','Wi-Fi','Building rent','Staff','Food','Maintenance and other','Other'].map(x=>[x,x]))}${field('Amount (₹)','amt','','number','min="1" step="1" required')}${select('Allocation','how',[['none','Do not allocate'],['bed','Equal per occupied bed'],['room','Equal per occupied room'],['manual','Manual']],'none')}<label>Manual only: one per line, such as 203-A 500<textarea name="manual" rows="3"></textarea></label><label><input type="checkbox" name="add"> Add each share to this month's rent</label>`,f=>{
+ const amt=Math.round(+f.amt),who=active().filter(r=>S.bills[month+'|'+r.id]),shares={};
+ if(!(amt>0))return 'Enter an amount.';
+ if(f.how!=='none'&&!who.length)return 'No billed residents in this month.';
+ const split=(total,list)=>list.forEach((r,i)=>shares[r.id]=Math.floor(total/list.length)+(i<total%list.length?1:0));
+ if(f.how==='bed')split(amt,who);
+ if(f.how==='room'){const rs=[...new Set(who.map(r=>r.room))];rs.forEach((no,i)=>split(Math.floor(amt/rs.length)+(i<amt%rs.length?1:0),who.filter(r=>r.room===no)))}
+ if(f.how==='manual'){for(const line of f.manual.trim().split('\n')){const m=line.trim().match(/^(\d{3})-?([A-D])\s+(\d+)$/i),r=m&&who.find(x=>x.room===+m[1]&&x.bed===m[2].toUpperCase());if(!r||shares[r.id])return 'Check this line: '+line;shares[r.id]=+m[3]}
+  if(sum(Object.values(shares),a=>a)!==amt)return 'Manual shares must add up to '+inr(amt)+'.'}
+ S.exp.push({id:uid(),m:month,type:f.type,amt,how:f.how,shares,add:!!f.add&&f.how!=='none'})})}
+
+function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+const cell=v=>'"'+String(v).replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"';
+
+const A={
+go:x=>{view=x;month=nowM();render();scrollTo(0,0)},
+floor:x=>{floor=+x;render()},filter:x=>{filter=x;render()},
+close:()=>$('#dlg').close(),add:()=>residentForm(),view:profile,edit:id=>residentForm(id),
+bed:k=>{const r=occ(parseInt(k),k.slice(-1));r?profile(r.id):residentForm(null,k)},
+out:id=>{const r=R(id),c=calc(id,nowM());if(!confirm(`Move out ${r.name} from ${r.room}-${r.bed}?${c?.bal?' Balance still due: '+inr(c.bal):''}`))return;r.active=false;r.out=today();r.log.push(`${r.out}: moved out of ${r.room}-${r.bed}`);$('#dlg').close();commit()},
+delres:id=>{if(!confirm('Permanently delete this resident, their rent records and payments? To keep history, use "Mark as moved out".'))return;S.res=S.res.filter(r=>r.id!==id);S.pays=S.pays.filter(p=>p.rid!==id);for(const k in S.bills)if(S.bills[k].rid===id)delete S.bills[k];S.exp.forEach(e=>delete e.shares[id]);$('#dlg').close();commit()},
+pay:id=>payForm(id),editpay:pid=>{const p=S.pays.find(x=>x.id===pid);payForm(p.rid,pid)},
+delpay:pid=>{if(confirm('Delete this payment?')){S.pays=S.pays.filter(p=>p.id!==pid);$('#dlg').close();commit()}},
+hist:id=>modal(`<h2>${esc(R(id).name)}: payments</h2>${payList(id)}`),
+remind,expense:expenseForm,
+copy:()=>{const t=$('#msg');t.select();const fallback=()=>document.execCommand('copy');navigator.clipboard?navigator.clipboard.writeText(t.value).catch(fallback):fallback()},
+wa:id=>{const r=R(id);if(r.demo&&!confirm('This is a made-up demo number. Edit the resident to use your own number for testing. Open anyway?'))return;window.open(`https://wa.me/91${r.phone}?text=${encodeURIComponent($('#msg').value)}`,'_blank','noopener')},
+toggle:id=>{const e=S.exp.find(x=>x.id===id);e.add=!e.add;commit()},
+delexp:id=>{if(confirm('Delete this expense and any shares of it?')){S.exp=S.exp.filter(e=>e.id!==id);commit()}},
+csv:()=>download(`pgmate-${month}.csv`,'\ufeff'+[['Resident','Room','Bed','Rent','Shared','Paid','Balance','Excess','Due','Status'],...rows(month).map(i=>[i.r.name,i.r.room,i.r.bed,i.b.rent,i.extra,i.paid,i.bal,i.excess,i.b.due,i.st])].map(a=>a.map(cell).join(',')).join('\r\n'),'text/csv'),
+backup:()=>download(`pgmate-backup-${today()}.json`,JSON.stringify(S),'application/json'),
+restore:()=>{const i=document.createElement('input');i.type='file';i.accept='.json';i.onchange=async()=>{try{const s=JSON.parse(await i.files[0].text());if(!Array.isArray(s.res)||!Array.isArray(s.pays)||!Array.isArray(s.exp)||!s.bills)throw 0;if(confirm('Replace all current records with this backup?')){S=s;commit()}}catch(e){alert('That file is not a valid PGMate backup.')}};i.click()},
+reset:()=>{if(confirm('Replace ALL records with fresh demo data?')){S=demo();commit()}},
+empty:()=>{if(confirm('Erase ALL residents, payments and expenses? Download a backup first if unsure.')){S={rates:S.rates,res:[],bills:{},pays:[],exp:[],theme:S.theme,demo:false};commit()}}
+};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)A[b.dataset.a](b.dataset.x)});
+document.addEventListener('change',e=>{if(e.target.dataset.ch==='month'){month=e.target.value;render()}
+ if(e.target.name==='key'){const i=$('#dlg [name=rent]');if(!$('#dlg h2').textContent.startsWith('Edit'))i.value=S.rates[ROOMS.find(x=>x.no===parseInt(e.target.value)).n]}});
+$('#theme').onclick=()=>{S.theme=S.theme==='dark'?'light':'dark';commit()};
+commit();
+</script>
+</body>
+</html>
